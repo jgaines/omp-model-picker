@@ -36,17 +36,18 @@ interface PickerEntry {
     supported: ModelThinkingLevel[];
 }
 
-type SortMode = "default" | "cost" | "context" | "score" | "name";
+type SortMode = "default" | "cost" | "context" | "score" | "score-coding" | "name";
 
 const SORT_LABEL: Record<SortMode, string> = {
     default: "default",
     cost: "price",
     context: "context",
-    score: "score",
+    score: "score overall",
+    "score-coding": "score coding",
     name: "name",
 };
 
-const SORT_ORDER: SortMode[] = ["default", "cost", "context", "score", "name"];
+const SORT_ORDER: SortMode[] = ["default", "cost", "context", "score", "score-coding", "name"];
 
 const LEVEL_ABBREV: Record<ModelThinkingLevel, string> = {
     off: "off",
@@ -946,11 +947,14 @@ export default function modelPicker(pi: ExtensionAPI) {
             function sortEntries(list: PickerEntry[]): PickerEntry[] {
                 const arr = [...list];
                 arr.sort((a, b) => {
-                    if (state.sort === "score") {
+                    if (state.sort === "score" || state.sort === "score-coding") {
                         // Best first; models without a score sink to the bottom
                         // and ties keep the default ordering below.
-                        const av = lbScores.get(keyOf(a.model))?.overall ?? -1;
-                        const bv = lbScores.get(keyOf(b.model))?.overall ?? -1;
+                        const aScore = lbScores.get(keyOf(a.model));
+                        const bScore = lbScores.get(keyOf(b.model));
+                        const coding = state.sort === "score-coding";
+                        const av = (coding && aScore ? lbBracketScore(aScore) : aScore?.overall) ?? -1;
+                        const bv = (coding && bScore ? lbBracketScore(bScore) : bScore?.overall) ?? -1;
                         if (av !== bv) return bv - av;
                     }
                     if (state.sort === "cost") return costOf(a) - costOf(b);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +31,7 @@ try {
     const sonnet = getBundledModel("anthropic", "claude-sonnet-4-6");
     const haiku = getBundledModel("anthropic", "claude-haiku-4-5");
     const opus = getBundledModel("anthropic", "claude-opus-4-6");
-    const models = [sonnet, haiku, opus, { ...haiku, id: "unknown-window", contextWindow: null }];
+    const models = [sonnet, haiku, opus, { ...haiku, id: "unknown-window", name: "Unknown Window", contextWindow: null }];
     const commands = new Map<string, { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }>();
     let selected = sonnet;
     let thinking: OmpThinkingLevel | undefined = ThinkingLevel.High;
@@ -109,7 +109,28 @@ try {
     await commands.get("model-picker")!.handler("", context);
     assert.equal(selected.id, opus.id);
     assert.equal(appliedThinking, "max");
-    console.log("PASS: OMP scope, rendering, filtering, custom confirm binding, and thinking selection");
+
+    selected = sonnet;
+    const scores = {
+        [opus.id]: { overall: 95, cats: { Reasoning: 95 } },
+        [haiku.id]: { overall: 85, cats: { Coding: 65 } },
+        [sonnet.id]: { overall: 75, cats: { Coding: 60, "Long Agentic": 80 } },
+    };
+    await writeFile(join(dir, "model-picker-livebench.json"), JSON.stringify({
+        version: 2, release: "2026-10-14", fetchedAt: Date.now(), order: Object.keys(scores), models: scores,
+    }));
+    interact = (component) => {
+        for (const label of ["default", "price", "context", "score overall", "score coding", "name", "default"]) {
+            const text = stripVTControlCharacters(frame(component, 96));
+            assert(text.split("\n")[1]?.includes(`sort: ${label}  ·`));
+            if (label === "score overall") assert.match(text, /Opus[^\n]*95\.0[\s\S]*Haiku[^\n]*85\.0\(65\.0\)[\s\S]*Sonnet[^\n]*75\.0\(70\.0\)[\s\S]*Unknown Window/);
+            if (label === "score coding") assert.match(text, /Sonnet[^\n]*75\.0\(70\.0\)[\s\S]*Haiku[^\n]*85\.0\(65\.0\)[\s\S]*Opus[^\n]*95\.0[\s\S]*Unknown Window/);
+            input(component, "s");
+        }
+        input(component, "\x1b");
+    };
+    await commands.get("model-picker")!.handler("", context);
+    console.log("PASS: OMP scope, rendering, filtering, custom confirm binding, thinking selection, and score sort rotation");
 } finally {
     await rm(dir, { recursive: true, force: true });
 }
