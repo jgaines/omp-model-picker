@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import type { ThinkingLevel as OmpThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionUiComponent } from "@oh-my-pi/pi-coding-agent";
-import type { Component, TUI, Theme, KeybindingsManager } from "@oh-my-pi/pi-tui";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionCustomFactory, ExtensionRows, ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
 
 const dir = await mkdtemp(join(tmpdir(), "omp-model-picker-test-"));
 process.env.OMP_PROFILE = "default";
@@ -15,15 +14,20 @@ process.env.PI_CONFIG_DIR = dir;
 process.argv = [process.argv[0], fileURLToPath(import.meta.url), "--models", "anthropic/claude-sonnet-4-6:high,anthropic/claude-haiku-4-5:low"];
 
 try {
-    // OMP caches its directories on first import.
+    // Load the SDK only after setting the temp paths; OMP caches them on first import.
     const { ThinkingLevel } = await import("@oh-my-pi/pi-agent-core/thinking");
     const { Settings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
     const { getBundledModel } = await import("@oh-my-pi/pi-catalog/models");
-    const { getKeybindings, getThemeByName, visibleWidth } = await import("@oh-my-pi/pi-tui");
+    const { getAgentDir, getThemeByName, KeybindingsManager } = await import("@oh-my-pi/pi-coding-agent");
+    const { bold, inverse, italic, strikethrough, underline } = await import("@oh-my-pi/pi-tui/theme/theme");
+    const { visibleWidth } = await import("@oh-my-pi/pi-tui/text/width");
+    assert.equal(getAgentDir(), dir);
+    const keybindings = KeybindingsManager.inMemory({ "tui.select.confirm": "ctrl+y" });
     await Settings.init({ inMemory: true, cwd: dir, agentDir: dir });
     const { default: modelPicker } = await import("../extensions/model-picker.js");
     const theme = await getThemeByName("dark");
     assert(theme);
+    const pickerTheme = Object.assign(theme, { bold, inverse, italic, strikethrough, underline });
     const sonnet = getBundledModel("anthropic", "claude-sonnet-4-6");
     const haiku = getBundledModel("anthropic", "claude-haiku-4-5");
     const opus = getBundledModel("anthropic", "claude-opus-4-6");
@@ -32,7 +36,7 @@ try {
     let selected = sonnet;
     let thinking: OmpThinkingLevel | undefined = ThinkingLevel.High;
     let appliedThinking: OmpThinkingLevel | undefined;
-    let interact: (component: Component) => void;
+    let interact: (component: ExtensionRows) => void;
     // The test supplies only the API members the picker uses.
     modelPicker({
         registerCommand: (name, command) => commands.set(name, command),
@@ -50,18 +54,22 @@ try {
         modelRegistry: { getAvailable: () => models },
         ui: {
             notify() {},
-            custom: async <T>(factory: (tui: TUI, theme: Theme, keys: KeybindingsManager, done: (value: T) => void) => ExtensionUiComponent | Promise<ExtensionUiComponent>) => {
+            custom: async <T>(factory: ExtensionCustomFactory<T>) => {
                 let result!: T;
-                // Rendering only requests redraws; it does not need a real terminal here.
-                const tui = { requestRender() {} } as TUI;
-                const component = await factory(tui, theme, getKeybindings(), (value) => { result = value; });
+                const tui: ExtensionUiHost = {
+                    requestRender() {},
+                    size: () => ({ columns: 140, rows: 22 }),
+                    suspend: (run) => run(),
+                };
+                const component = await factory(tui, pickerTheme, keybindings, (value) => { result = value; });
+                assert(component && typeof component === "object" && "render" in component);
                 interact(component);
                 return result;
             },
         },
     } as unknown as ExtensionCommandContext;
-    const frame = (component: Component, width = 140) => component.render(width).join("\n");
-    const input = (component: Component, data: string) => component.handleInput!(data);
+    const frame = (component: ExtensionRows, width = 140) => component.render(width).join("\n");
+    const input = (component: ExtensionRows, data: string) => component.handleInput!(data);
 
     // No Pi-only scopedModels, thinkingLevel, or provider-display-name API exists here.
     interact = (component) => {
@@ -77,7 +85,7 @@ try {
         assert.match(frame(component), /1\/2 models/);
         assert.match(frame(component), /▸low/);
         input(component, "\x1b[C");
-        input(component, "\r");
+        input(component, "\x19");
     };
     await commands.get("model-picker")!.handler("", context);
     assert.equal(selected.id, haiku.id);
@@ -87,7 +95,7 @@ try {
     selected = sonnet;
     thinking = undefined;
     appliedThinking = undefined;
-    interact = (component) => input(component, "\r");
+    interact = (component) => input(component, "\x19");
     await commands.get("model-picker")!.handler("", context);
     assert.equal(selected.id, sonnet.id);
     assert.equal(appliedThinking, undefined);
@@ -96,12 +104,12 @@ try {
         input(component, "\x1b[D");
         assert.match(frame(component), /▸max/);
         assert.match(stripVTControlCharacters(frame(component, 80)), /\bmax\b/);
-        input(component, "\r");
+        input(component, "\x19");
     };
     await commands.get("model-picker")!.handler("", context);
     assert.equal(selected.id, opus.id);
     assert.equal(appliedThinking, "max");
-    console.log("PASS: native OMP scope, rendering, filtering, max thinking selection, and default-thinking preservation");
+    console.log("PASS: OMP scope, rendering, filtering, custom confirm binding, and thinking selection");
 } finally {
     await rm(dir, { recursive: true, force: true });
 }

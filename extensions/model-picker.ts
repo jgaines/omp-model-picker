@@ -22,15 +22,9 @@
 
 import { getAgentDir, resolveScopedModels, settings, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
-import {
-    getKeybindings,
-    matchesKey,
-    Key,
-    decodePrintableKey,
-    fuzzyFilter,
-    truncateToWidth,
-    visibleWidth,
-} from "@oh-my-pi/pi-tui";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { fuzzyFilter } from "@oh-my-pi/pi-coding-agent/utils/fuzzy";
+import { truncate as truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { getSupportedEfforts, type Effort, type Model } from "@oh-my-pi/pi-catalog";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
@@ -1022,15 +1016,14 @@ export default function modelPicker(pi: ExtensionAPI) {
             }
 
             const picked = await ctx.ui.custom<{ model: Model<any>; thinking?: ModelThinkingLevel } | null>(
-                (tui, theme, _kb, done) => {
-                    const kb = getKeybindings();
+                (tui, theme, kb, done) => {
                     const TWO_PANE_MIN = 100;
                     const DETAIL_W = 46;
                     // Fill the picker to the full terminal height instead of capping
                     // at a fixed 14 rows. 8 = header + filter box + top/bottom borders
                     // + footer hint (fixed chrome above/below the scrolled list). Falls
                     // back to 14 when there's no real tty (headless / non-interactive).
-                    const ttyRows = Number((process as any).stdout?.rows ?? (process as any).stderr?.rows ?? 0);
+                    const ttyRows = tui.size().rows;
                     const MAX_VIS = ttyRows > 0 ? Math.max(6, ttyRows - 8) : 14;
 
                     function effectiveThinking(key: string, e: PickerEntry): ModelThinkingLevel {
@@ -1539,82 +1532,83 @@ export default function modelPicker(pi: ExtensionAPI) {
                     // ── input handling ────────────────────────────────────────
                     return {
                         render,
-                        invalidate: () => {},
-                        handleInput(data: string): boolean {
-                            const kb = getKeybindings();
+                        handleInput(data: string): void {
+                            const key = decodeKey(data, { kitty: false, backspaceIsCtrl: false });
+                            if (!key || key.kind === "release") return;
+                            const { id } = key;
                             // Navigation follows the DISPLAY order (left pane,
                             // cost-grouped), not the raw sorted rows.
                             const entries = displayEntryList();
 
                             // Tab: toggle scoped <-> all
-                            if (canScope && (matchesKey(data, Key.tab) || kb.matches(data, "tui.input.tab"))) {
+                            if (canScope && (id === "tab" || kb.matches(key, "tui.input.tab"))) {
                                 state.scopeIdx = state.scopeIdx === 0 ? 1 : 0;
                                 useScoped = state.scopeIdx === 0;
                                 state.selected = Math.max(0, displayEntryList().findIndex((e) => isSameModel(e.model, current)));
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
 
                             // s: cycle sort. Letter shortcuts only fire with an
                             // empty filter — while typing, letters go to the box.
-                            if (!state.filter && matchesKey(data, "s")) {
+                            if (!state.filter && id === "s") {
                                 state.sort = SORT_ORDER[(SORT_ORDER.indexOf(state.sort) + 1) % SORT_ORDER.length];
                                 state.selected = Math.min(state.selected, Math.max(0, displayEntryList().length - 1));
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
 
                             // Navigation
-                            if (kb.matches(data, "tui.select.up") || matchesKey(data, Key.up)) {
+                            if (kb.matches(key, "tui.select.up") || id === "up") {
                                 if (entries.length > 0) state.selected = (state.selected - 1 + entries.length) % entries.length;
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
-                            if (kb.matches(data, "tui.select.down") || matchesKey(data, Key.down)) {
+                            if (kb.matches(key, "tui.select.down") || id === "down") {
                                 if (entries.length > 0) state.selected = (state.selected + 1) % entries.length;
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
-                            if (matchesKey(data, Key.pageUp)) {
+                            if (id === "pageUp") {
                                 state.selected = Math.max(0, state.selected - 10);
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
-                            if (matchesKey(data, Key.pageDown)) {
+                            if (id === "pageDown") {
                                 state.selected = Math.min(entries.length - 1, state.selected + 10);
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
-                            if (matchesKey(data, Key.home)) {
+                            if (id === "home") {
                                 if (entries.length) state.selected = 0;
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
-                            if (matchesKey(data, Key.end)) {
+                            if (id === "end") {
                                 if (entries.length) state.selected = entries.length - 1;
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
 
                             // Thinking cycling on the focused model
-                            if (matchesKey(data, Key.left) || matchesKey(data, Key.right)) {
+                            if (id === "left" || id === "right") {
                                 const focused = entries[state.selected];
                                 if (focused && focused.supported.length > 1) {
                                     const key = keyOf(focused.model);
                                     const cur = effectiveThinking(key, focused);
                                     let idx = focused.supported.indexOf(cur);
                                     if (idx < 0) idx = focused.supported.length - 1;
-                                    const dir = matchesKey(data, Key.left) ? -1 : 1;
+                                    const dir = id === "left" ? -1 : 1;
                                     const next = focused.supported[(idx + dir + focused.supported.length) % focused.supported.length];
                                     pendingThinking.set(key, next);
                                     tui.requestRender();
                                 }
-                                return true;
+                                return;
                             }
 
                             // Toggle favorite on the focused model (persisted).
                             // Gated on an empty filter, same as the sort key.
-                            if (!state.filter && matchesKey(data, "f")) {
+                            if (!state.filter && id === "f") {
                                 const focused = entries[state.selected];
                                 if (focused) {
                                     const fk = keyOf(focused.model);
@@ -1626,13 +1620,13 @@ export default function modelPicker(pi: ExtensionAPI) {
                                     void savePickerState(favorites, remembered);
                                     tui.requestRender();
                                 }
-                                return true;
+                                return;
                             }
 
                             // Manual LiveBench refresh. Runs in the background;
                             // the header badge shows ⟳ while it is in flight.
                             // Gated on an empty filter like f/s.
-                            if (!state.filter && matchesKey(data, "r")) {
+                            if (!state.filter && id === "r") {
                                 lbRefreshing = true;
                                 tui.requestRender();
                                 void lbRefresh({ cacheFile: LB_CACHE_FILE, force: true }).then(async (result) => {
@@ -1647,11 +1641,11 @@ export default function modelPicker(pi: ExtensionAPI) {
                                     }
                                     tui.requestRender();
                                 });
-                                return true;
+                                return;
                             }
 
                             // Confirm
-                            if (kb.matches(data, "tui.select.confirm")) {
+                            if (kb.matches(key, "tui.select.confirm")) {
                                 const focused = entries[state.selected];
                                 if (focused) {
                                     const key = keyOf(focused.model);
@@ -1663,48 +1657,45 @@ export default function modelPicker(pi: ExtensionAPI) {
                                                 ? undefined : effectiveThinking(key, focused)),
                                     });
                                 }
-                                return true;
+                                return;
                             }
 
                             // Cancel: Esc with a live filter clears it first
                             // (keeps your place); a second Esc dismisses.
-                            if (kb.matches(data, "tui.select.cancel")) {
+                            if (kb.matches(key, "tui.select.cancel")) {
                                 if (state.filter) {
                                     state.filter = "";
                                     state.selected = Math.max(0, displayEntryList().findIndex((e) => isSameModel(e.model, current)));
                                     tui.requestRender();
-                                    return true;
+                                    return;
                                 }
                                 done(null);
-                                return true;
+                                return;
                             }
 
                             // Clear filter
-                            if (matchesKey(data, "ctrl+u")) {
+                            if (id === "ctrl+u") {
                                 state.filter = "";
                                 state.selected = Math.max(0, displayEntryList().findIndex((e) => isSameModel(e.model, current)));
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
 
                             // Backspace
-                            if (matchesKey(data, Key.backspace)) {
+                            if (id === "backspace") {
                                 state.filter = state.filter.slice(0, -1);
                                 state.selected = Math.max(0, Math.min(state.selected, Math.max(0, displayEntryList().length - 1)));
                                 tui.requestRender();
-                                return true;
+                                return;
                             }
 
                             // Printable char → filter
-                            const ch = data.length === 1 ? data : decodePrintableKey(data);
+                            const ch = key.text;
                             if (ch && ch.length === 1 && /[\u0020-\u007e]/.test(ch)) {
                                 state.filter += ch;
                                 state.selected = 0;
                                 tui.requestRender();
-                                return true;
                             }
-
-                            return false;
                         },
                     };
                 },
@@ -1743,7 +1734,7 @@ export default function modelPicker(pi: ExtensionAPI) {
     // Open the picker from a key chord. Uses ctrl+shift+l, which no built-in
     // binding claims. It relies on the terminal reporting shifted control
     // chords distinctly (kitty keyboard protocol); iTerm2 supports this.
-    pi.registerShortcut(Key.ctrlShift("l"), {
+    pi.registerShortcut("ctrl+shift+l", {
         description: "Open model picker (/model-picker)",
         handler: (ctx) => openModelPicker(ctx),
     });

@@ -12,7 +12,7 @@ omp plugin link /absolute/path/to/omp-model-picker
 
 Restart OMP, then type **`/model-picker`** or press **Ctrl+Shift+L**. The built-in `/models` command remains unchanged. This is a live link to the local directory; restart OMP after editing it.
 
-Requires OMP 19.x. The port uses OMP's native model-scope resolver, thinking capabilities, and TUI APIs. Scope follows `--models` when supplied, otherwise the active `enabledModels` setting, including pinned thinking suffixes. The all-models view lists authenticated chat models, not models without credentials.
+Requires OMP 19.4 or newer in the 19.x series. Scope follows `--models` when supplied, otherwise the active `enabledModels` setting, including pinned thinking suffixes. The all-models view lists authenticated chat models, not models without credentials.
 
 Favorites, per-model thinking levels, and benchmark caches live in OMP's agent directory, normally `~/.omp/agent/`. Pi's files are not changed. Accepting a model without an explicit level preserves OMP's automatic/default thinking mode.
 

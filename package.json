@@ -38,9 +38,9 @@
     "test": "bun tests/model-picker.ts"
   },
   "peerDependencies": {
-    "@oh-my-pi/pi-catalog": "^19.0.0",
-    "@oh-my-pi/pi-coding-agent": "^19.0.0",
-    "@oh-my-pi/pi-tui": "^19.0.0"
+    "@oh-my-pi/pi-catalog": "^19.4.0",
+    "@oh-my-pi/pi-coding-agent": "^19.4.0",
+    "@oh-my-pi/pi-tui": "^19.4.0"
   },
   "peerDependenciesMeta": {
     "@oh-my-pi/pi-catalog": {
@@ -54,9 +54,9 @@
     }
   },
   "devDependencies": {
-    "@oh-my-pi/pi-catalog": "19.0.0",
-    "@oh-my-pi/pi-coding-agent": "19.0.0",
-    "@oh-my-pi/pi-tui": "19.0.0",
+    "@oh-my-pi/pi-catalog": "19.4.0",
+    "@oh-my-pi/pi-coding-agent": "19.4.0",
+    "@oh-my-pi/pi-tui": "19.4.0",
     "@types/node": "22.19.19",
     "typescript": "5.9.3"
   }
