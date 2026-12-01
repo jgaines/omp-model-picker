@@ -56,3 +56,7 @@ Scores come from the [LiveBench v2](https://livebench.ai) leaderboard (the numbe
 | Below 50 | Dark red | Poor |
 
 GitHub Copilot's `-1m` context variants show the base model's score when the catalog confirms they use the same upstream model and LiveBench has no separate result for the variant.
+
+Models missing from the current leaderboard fall back to their most recent available historical result, including legacy v1 releases. Historical scores show `@YYYY-MM-DD` in the list and the release date in the details. They have no current leaderboard rank and are excluded from score sorting, appearing after current scored models: tasks and categories differ between releases, so these scores are not directly comparable.
+
+The first refresh downloads available older releases in the background. Later refreshes reuse successfully cached historical releases and retry unavailable ones. The cache keeps the newest result per tested row, not a complete score history.

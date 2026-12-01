@@ -254,6 +254,11 @@ interface LbRow {
     cats: Record<string, number>;
 }
 
+interface LbData {
+    models: Record<string, LbRow>;
+    tasks: number;
+}
+
 /** Disk cache shape (model-picker-livebench.json). */
 interface LbCache {
     version: 2;
@@ -263,6 +268,8 @@ interface LbCache {
     tasks: number;
     order: string[];
     models: Record<string, LbRow>;
+    history?: Record<string, LbRow & { release: string }>;
+    historicalReleases?: string[];
 }
 
 /** User-editable mapping fixes (model-picker-livebench-overrides.json). */
@@ -274,6 +281,8 @@ interface LbOverrides {
 /** A resolved score for one picker model. */
 interface LbMatch {
     tested: string; // the LiveBench row name behind the score
+    release: string;
+    historical: boolean;
     overall: number;
     cats: Record<string, number>;
     rank: number | null; // 1-based leaderboard position
@@ -281,11 +290,11 @@ interface LbMatch {
     thinking: string | null; // thinking mode of the tested config (auto/64k/...)
 }
 
-function lbFetch(url: string): Promise<Response> {
+async function lbFetch(url: string): Promise<Response> {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), LB_TIMEOUT_MS);
     try {
-        return fetch(url, { signal: ac.signal, redirect: "follow" });
+        return await fetch(url, { signal: ac.signal, redirect: "follow" });
     } finally {
         clearTimeout(timer);
     }
@@ -346,7 +355,7 @@ function lbMean(values: number[]): number | null {
 function lbAggregate(
     tableCsv: string,
     categories: Record<string, string[]>,
-): { models: Record<string, LbRow>; tasks: number } {
+): LbData {
     const rows = lbParseCsv(tableCsv);
     if (rows.length < 2) return { models: {}, tasks: 0 };
     const header = rows[0]!;
@@ -635,6 +644,28 @@ function lbReleaseUrls(id: string): { table: string; cats: string } {
     return { table: `${LB_SITE}/v1/table_${d}.csv`, cats: `${LB_SITE}/v1/categories_${d}.json` };
 }
 
+/** A release is usable only when both its table and category definitions parse. */
+async function lbLoadRelease(id: string): Promise<LbData | null> {
+    const urls = lbReleaseUrls(id);
+    try {
+        const res = await lbFetch(urls.table);
+        if (!res.ok) return null;
+        const table = await res.text();
+        const cres = await lbFetch(urls.cats);
+        if (!cres.ok) return null;
+        const json: unknown = await cres.json();
+        if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+        const entries = Object.entries(json).filter(
+            ([, v]) => Array.isArray(v) && v.every((t) => typeof t === "string"),
+        );
+        if (entries.length === 0) return null;
+        const data = lbAggregate(table, Object.fromEntries(entries));
+        return Object.keys(data.models).length > 0 ? data : null;
+    } catch {
+        return null;
+    }
+}
+
 /** Discover the release list: index.html -> main.<hash>.js -> date array. */
 async function lbDiscoverReleases(fallback: string[]): Promise<string[]> {
     try {
@@ -712,45 +743,34 @@ async function lbRefreshInner({ cacheFile, force }: { cacheFile: string; force?:
     // the bundle lists a release whose data files are not up yet.
     const dates = await lbDiscoverReleases(existing?.releaseDates ?? []);
     if (dates.length === 0) return { ok: false, error: "no releases discovered" };
-    let table: string | null = null;
-    let catsUrl = "";
+    let data: LbData | null = null;
     let release = "";
-    for (let i = dates.length - 1, tried = 0; i >= 0 && tried < 3; i--, tried++) {
+    for (const id of dates.slice(-3).reverse()) {
+        data = await lbLoadRelease(id);
+        if (data) {
+            release = lbReleaseNorm(id);
+            break;
+        }
+    }
+    if (!data) return { ok: false, error: "no usable leaderboard release fetched" };
+    const { models, tasks } = data;
+    const history: NonNullable<LbCache["history"]> = { ...existing?.history };
+    const historicalReleases = new Set(existing?.historicalReleases);
+    const remember = (rows: Record<string, LbRow>, date: string) => {
+        for (const [name, row] of Object.entries(rows)) {
+            if (!history[name] || history[name]!.release < date) history[name] = { ...row, release: date };
+        }
+        historicalReleases.add(date);
+    };
+    if (existing) remember(existing.models, existing.release);
+    // Archive files are immutable; keep the newest result per row and retry failed releases next refresh.
+    for (let i = dates.length - 1; i >= 0; i--) {
         const id = dates[i]!;
-        const urls = lbReleaseUrls(id);
-        try {
-            const res = await lbFetch(urls.table);
-            if (res.ok) {
-                table = await res.text();
-                catsUrl = urls.cats;
-                release = lbReleaseNorm(id);
-                break;
-            }
-        } catch {
-            // network hiccup on this date, try the next older one
-        }
+        const date = lbReleaseNorm(id);
+        if (date >= release || historicalReleases.has(date)) continue;
+        const older = await lbLoadRelease(id);
+        if (older) remember(older.models, date);
     }
-    if (table === null) return { ok: false, error: "no leaderboard table fetched" };
-
-    let categories: Record<string, string[]> | null = null;
-    try {
-        const res = await lbFetch(catsUrl);
-        if (res.ok) {
-            const json = (await res.json()) as unknown;
-            if (json && typeof json === "object") {
-                const entries = Object.entries(json as Record<string, unknown>).filter(
-                    ([k, v]) => typeof k === "string" && Array.isArray(v) && v.every((t) => typeof t === "string"),
-                );
-                if (entries.length > 0) categories = Object.fromEntries(entries) as Record<string, string[]>;
-            }
-        }
-    } catch {
-        categories = null;
-    }
-    if (!categories) return { ok: false, error: "no categories fetched" };
-
-    const { models, tasks } = lbAggregate(table, categories);
-    if (Object.keys(models).length === 0) return { ok: false, error: "no models parsed" };
     const order = Object.keys(models).sort((a, b) => models[b]!.overall - models[a]!.overall);
     const cache: LbCache = {
         version: 2,
@@ -760,6 +780,8 @@ async function lbRefreshInner({ cacheFile, force }: { cacheFile: string; force?:
         tasks,
         order,
         models,
+        history,
+        historicalReleases: [...historicalReleases],
     };
     try {
         await lbSaveCache(cacheFile, cache);
@@ -876,31 +898,40 @@ export default function modelPicker(pi: ExtensionAPI) {
                 if (!lbCache) return;
                 const rank = new Map<string, number>();
                 lbCache.order.forEach((name, i) => rank.set(name, i + 1));
-                // Collapse rows sharing a token signature (a dated thinking
-                // variant and its bare sibling) to their best-scoring row.
-                const byKey = new Map<string, LbCandidate>();
-                for (const [name, row] of Object.entries(lbCache.models)) {
-                    const sig = lbTokenKey(name);
-                    if (!sig) continue;
-                    const cur = byKey.get(sig);
-                    if (!cur || row.overall > cur.row.overall) {
-                        byKey.set(sig, { name, row, tokens: lbTokens(name) });
-                    }
+                const releases = new Map<string, Record<string, LbRow>>();
+                for (const [name, row] of Object.entries(lbCache.history ?? {})) {
+                    if (row.release >= lbCache.release) continue;
+                    let rows = releases.get(row.release);
+                    if (!rows) releases.set(row.release, rows = {});
+                    rows[name] = row;
                 }
-                const candidates = [...byKey.values()];
-                const seen = new Set<string>();
-                for (const e of [...scopedEntries, ...allEntries]) {
-                    const mk = keyOf(e.model);
-                    if (seen.has(mk)) continue;
-                    seen.add(mk);
-                    const hit = lbMatchModel(e.model, candidates, lbOverrides);
-                    if (hit) {
+                const sources = [[lbCache.release, lbCache.models] as const, ...[...releases.entries()].sort(([a], [b]) => b.localeCompare(a))];
+                // Match current data first, then each historical release newest first.
+                for (const [release, models] of sources) {
+                    const historical = release !== lbCache.release;
+                    const byKey = new Map<string, LbCandidate>();
+                    for (const [name, row] of Object.entries(models)) {
+                        const sig = lbTokenKey(name);
+                        if (!sig) continue;
+                        const cur = byKey.get(sig);
+                        if (!cur || row.overall > cur.row.overall) {
+                            byKey.set(sig, { name, row, tokens: lbTokens(name) });
+                        }
+                    }
+                    const candidates = [...byKey.values()];
+                    for (const e of [...scopedEntries, ...allEntries]) {
+                        const mk = keyOf(e.model);
+                        if (lbScores.has(mk)) continue;
+                        const hit = lbMatchModel(e.model, candidates, lbOverrides);
+                        if (!hit) continue;
                         const cfg = lbTestedConfig(hit.tested);
                         lbScores.set(mk, {
                             tested: hit.tested,
+                            release,
+                            historical,
                             overall: hit.row.overall,
                             cats: hit.row.cats,
-                            rank: rank.get(hit.tested) ?? null,
+                            rank: historical ? null : rank.get(hit.tested) ?? null,
                             effort: cfg.effort,
                             thinking: cfg.thinking,
                         });
@@ -913,7 +944,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                 const m = lbScores.get(keyOf(e.model));
                 if (!m) return "–";
                 const bd = lbBracketScore(m);
-                return `${m.overall.toFixed(1)}(${bd === null ? "–" : bd.toFixed(1)})`;
+                return `${m.overall.toFixed(1)}(${bd === null ? "–" : bd.toFixed(1)})${m.historical ? ` @${m.release}` : ""}`;
             }
 
             rebuildLbScores();
@@ -953,13 +984,12 @@ export default function modelPicker(pi: ExtensionAPI) {
                 const arr = [...list];
                 arr.sort((a, b) => {
                     if (state.sort === "score" || state.sort === "score-coding") {
-                        // Best first; models without a score sink to the bottom
-                        // and ties keep the default ordering below.
+                        // Only current-release scores are comparable; historical and unmatched models sort last.
                         const aScore = lbScores.get(keyOf(a.model));
                         const bScore = lbScores.get(keyOf(b.model));
                         const coding = state.sort === "score-coding";
-                        const av = (coding && aScore ? lbBracketScore(aScore) : aScore?.overall) ?? -1;
-                        const bv = (coding && bScore ? lbBracketScore(bScore) : bScore?.overall) ?? -1;
+                        const av = aScore && !aScore.historical ? (coding ? lbBracketScore(aScore) : aScore.overall) ?? -1 : -1;
+                        const bv = bScore && !bScore.historical ? (coding ? lbBracketScore(bScore) : bScore.overall) ?? -1 : -1;
                         if (av !== bv) return bv - av;
                     }
                     if (state.sort === "cost") return costOf(a) - costOf(b);
@@ -1068,7 +1098,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                         // With the score column in place a 100-col terminal can
                         // no longer fit two panes without crushing the name
                         // column, so the threshold moves up accordingly.
-                        const twoPane = width >= (showScores ? TWO_PANE_MIN + 16 : TWO_PANE_MIN);
+                        const twoPane = width >= (showScores ? TWO_PANE_MIN + 16 + (lbCache?.history ? 12 : 0) : TWO_PANE_MIN);
                         const listW = twoPane ? innerW - DETAIL_W - 3 : innerW;
 
                         const chrome: string[] = [];
@@ -1304,7 +1334,8 @@ export default function modelPicker(pi: ExtensionAPI) {
                                 const bd = lbBracketScore(sc);
                                 scoreCell = padLeft(
                                     lbFg(theme, lbHeat(sc.overall), theme.bold(sc.overall.toFixed(1))) +
-                                        lbFg(theme, bd === null ? "dim" : lbHeat(bd), bd === null ? "–" : `(${bd.toFixed(1)})`),
+                                        lbFg(theme, bd === null ? "dim" : lbHeat(bd), bd === null ? "–" : `(${bd.toFixed(1)})`) +
+                                        (sc.historical ? theme.fg("dim", ` @${sc.release}`) : ""),
                                     scoreW,
                                 );
                             }
@@ -1396,7 +1427,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                                 // own optional row, so the block below always
                                 // renders the same number of lines.
                                 const head =
-                                    `livebench · ${lbStamp(lbCache)}` + (sc.effort ? ` · ${sc.effort} effort` : "");
+                                    `livebench · ${sc.release}${sc.historical ? " · old" : ""}` + (sc.effort ? ` · ${sc.effort} effort` : "");
                                 const rankStr = sc.rank !== null ? `#${sc.rank} / ${lbCache.order.length}` : "";
                                 out.push(
                                     `   ${theme.fg("dim", head)}` +
@@ -1458,6 +1489,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                             const bd = lbBracketScore(sc);
                             const bits = [
                                 `Benchmarks ${sc.overall.toFixed(1)}(${bd === null ? "–" : bd.toFixed(1)})`,
+                                sc.historical ? `@${sc.release} old` : null,
                                 sc.rank === null ? null : `#${sc.rank}/${lbCache.order.length}`,
                             ].filter((s) => s !== null);
                             out.push(`   ${theme.fg("dim", truncateToWidth(bits.join(" · "), Math.max(8, W - 3), ""))}`);
@@ -1510,13 +1542,13 @@ export default function modelPicker(pi: ExtensionAPI) {
                             const bd = lbBracketScore(sc);
                             const bdStr = bd === null ? "–" : bd.toFixed(1);
                             const rankStr = sc.rank === null ? "" : ` · #${sc.rank}/${lbCache?.order.length ?? 0}`;
-                            lbStr = theme.fg("dim", ` · Benchmarks ${sc.overall.toFixed(1)}(${bdStr})${rankStr}`);
+                            lbStr = theme.fg("dim", ` · Benchmarks ${sc.overall.toFixed(1)}(${bdStr})${sc.historical ? ` @${sc.release} old` : ""}${rankStr}`);
                         }
                         return truncateToWidth(
                             `${theme.fg("accent", theme.bold(displayName(m)))}` +
+                                lbStr +
                                 `${theme.fg("muted", ` ${m.id}`)}` +
                                 costs +
-                                lbStr +
                                 `${theme.fg("dim", "  think:")} ${theme.fg(THINK_COLOR[thinkLevel], thinkList)}`,
                             w,
                         );

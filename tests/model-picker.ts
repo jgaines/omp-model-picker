@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ process.env.OMP_PROFILE = "default";
 process.env.PI_CODING_AGENT_DIR = dir;
 process.env.PI_CONFIG_DIR = dir;
 process.argv = [process.argv[0], fileURLToPath(import.meta.url), "--models", "anthropic/claude-sonnet-4-6:high,anthropic/claude-haiku-4-5:low"];
+const originalFetch = globalThis.fetch;
 
 try {
     // Load the SDK only after setting the temp paths; OMP caches them on first import.
@@ -36,7 +37,9 @@ try {
     let selected = sonnet;
     let thinking: OmpThinkingLevel | undefined = ThinkingLevel.High;
     let appliedThinking: OmpThinkingLevel | undefined;
-    let interact: (component: ExtensionRows) => void;
+    let interact: (component: ExtensionRows) => void | Promise<void>;
+    let ttyRows = 22;
+    let onNotify: ((message: string) => void) | undefined;
     // The test supplies only the API members the picker uses.
     modelPicker({
         registerCommand: (name, command) => commands.set(name, command),
@@ -53,17 +56,17 @@ try {
         models: { list: () => models },
         modelRegistry: { getAvailable: () => models },
         ui: {
-            notify() {},
+            notify(message: string) { onNotify?.(message); },
             custom: async <T>(factory: ExtensionCustomFactory<T>) => {
                 let result!: T;
                 const tui: ExtensionUiHost = {
                     requestRender() {},
-                    size: () => ({ columns: 140, rows: 22 }),
+                    size: () => ({ columns: 140, rows: ttyRows }),
                     suspend: (run) => run(),
                 };
                 const component = await factory(tui, pickerTheme, keybindings, (value) => { result = value; });
                 assert(component && typeof component === "object" && "render" in component);
-                interact(component);
+                await interact(component);
                 return result;
             },
         },
@@ -150,7 +153,108 @@ try {
         input(component, "\x1b");
     };
     await commands.get("model-picker")!.handler("", context);
+    // Refresh through the real picker, with deterministic archived releases and no network.
+    const legacy = { ...haiku, id: "legacy-model", name: "Legacy Model" };
+    const recovered = { ...haiku, id: "recovered-model", name: "Recovered Model" };
+    models.splice(0, models.length, sonnet, haiku, opus, legacy, recovered);
+    const cacheFile = join(dir, "model-picker-livebench.json");
+    await writeFile(cacheFile, JSON.stringify({
+        version: 2, release: "2026-06-01", fetchedAt: Date.now(), order: [sonnet.id],
+        models: { [sonnet.id]: { overall: 60, cats: { Coding: 60 } } },
+    }));
+    const requests: string[] = [];
+    let recoverArchive = false;
+    let offline = false;
+    const releases = {
+        "20261101": { rows: `${sonnet.id},100,100`, categories: [] }, // Invalid latest release: use October.
+        "20261014": { rows: `${sonnet.id},60,80`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
+        "20260901": { rows: `${sonnet.id},99,99\n${haiku.id},20,40\n${opus.id}-low-effort,40,50`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
+        "20260801": { rows: `${haiku.id},98,98\n${opus.id}-high-effort,95,95`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
+        "20260701": { rows: `${recovered.id},50,60`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
+        "2025_01_01": { rows: `${legacy.id},70,90`, categories: { Coding: ["code"], "Agentic Coding": ["agent"] } },
+    };
+    globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        requests.push(url);
+        if (offline) throw new Error("offline");
+        if (url === "https://livebench.ai/") return new Response('<script src="/static/js/main.abc123.js"></script>');
+        if (url.endsWith("main.abc123.js")) return new Response('["2025-01-01"];["20260701","20260801","20260901","20261014","20261101"]');
+        const id = url.match(/data\/(\d{8})\//)?.[1] ?? url.match(/_(\d{4}_\d{2}_\d{2})\./)?.[1];
+        const release = releases[id as keyof typeof releases];
+        assert(release, `Unexpected URL: ${url}`);
+        if (id === "20260701" && !recoverArchive) throw new Error("archive temporarily unavailable");
+        return new Response(url.endsWith(".csv") ? `model,code,agent\n${release.rows}\n` : JSON.stringify(release.categories));
+    }) as typeof fetch;
+    const refresh = async (component: ExtensionRows) => {
+        const { promise, resolve } = Promise.withResolvers<string>();
+        onNotify = resolve;
+        input(component, "r");
+        const message = await promise;
+        onNotify = undefined;
+        return message;
+    };
+    selected = haiku;
+    interact = async (component) => {
+        assert.match(await refresh(component), /release 2026-10-14/);
+        const text = stripVTControlCharacters(frame(component, 110));
+        assert.match(text, /Sonnet[^\n]*70\.0\(70\.0\)/); // Current score beats historical 99.
+        assert.match(text, /Haiku[^\n]*30\.0\(30\.0\) @2026-09-01/); // Newest beats older 98.
+        assert.match(text, /Opus[^\n]*45\.0\(45\.0\) @2026-09-01/); // Newest effort variant beats older 95.
+        assert.match(text, /Legacy Model[^\n]*80\.0\(80\.0\) @2025-01-01/);
+        assert.match(text, /Recovered Model[^\n]* {2,}– +\S/);
+        for (const width of [24, 80, 84, 96, 110, 116, 128, 140]) {
+            assert(component.render(width).every(line => visibleWidth(line) <= width));
+        }
+        assert.match(stripVTControlCharacters(frame(component, 80)), /Benchmarks 30\.0\(30\.0\) @2026-09-01 old/);
+        assert.match(stripVTControlCharacters(frame(component, 140)), /Benchmarks 30\.0\(30\.0\) · @2026-09-01 old/);
+        assert.doesNotMatch(stripVTControlCharacters(frame(component, 140)), /#\d+\//);
+        for (let i = 0; i < 3; i++) input(component, "s");
+        assert.match(stripVTControlCharacters(frame(component, 110)), /Sonnet[^\n]*70\.0[\s\S]*Haiku[^\n]*30\.0/);
+        input(component, "s");
+        assert.match(stripVTControlCharacters(frame(component, 110)), /Sonnet[^\n]*70\.0[\s\S]*Haiku[^\n]*30\.0/);
+        // Failed archives retry; successfully cached archives are not downloaded again.
+        recoverArchive = true;
+        const before = requests.length;
+        assert.match(await refresh(component), /release 2026-10-14/);
+        const retried = requests.slice(before);
+        assert(retried.some(url => url.includes("20260701/table.csv")));
+        assert(!retried.some(url => /20260901|20260801|2025_01_01/.test(url)));
+        assert.match(stripVTControlCharacters(frame(component, 110)), /Recovered Model[^\n]*55\.0\(55\.0\) @2026-07-01/);
+        // A failed refresh must not replace either current or historical scores.
+        const saved = await readFile(cacheFile, "utf8");
+        offline = true;
+        assert.match(await refresh(component), /refresh failed/);
+        assert.equal(await readFile(cacheFile, "utf8"), saved);
+        input(component, "\x1b");
+    };
+    await commands.get("model-picker")!.handler("", context);
+    const cached = JSON.parse(await readFile(cacheFile, "utf8"));
+    assert.deepEqual(cached.order, [sonnet.id]);
+    assert.equal(cached.history[haiku.id].release, "2026-09-01");
+    assert.equal(cached.history[legacy.id].release, "2025-01-01");
+    assert(!cached.historicalReleases.includes("2026-11-01"));
+    assert(cached.historicalReleases.includes("2026-07-01"));
+    // Reopening uses disk only, preserves historical dates, and respects explicit hiding.
+    const afterRefresh = requests.length;
+    ttyRows = 40;
+    interact = (component) => {
+        const text = stripVTControlCharacters(frame(component, 140));
+        assert.match(text, /livebench · 2026-09-01 · old/);
+        assert.doesNotMatch(text, /#\d+\s*\//);
+        if (process.env.MODEL_PICKER_SHOW_FRAME) console.log(frame(component, 140));
+        input(component, "\x1b");
+    };
+    await commands.get("model-picker")!.handler("", context);
+    await writeFile(join(dir, "model-picker-livebench-overrides.json"), JSON.stringify({ byId: { [haiku.id]: null } }));
+    interact = (component) => {
+        assert.match(stripVTControlCharacters(frame(component, 110)), /Haiku[^\n]* {2,}– +\S/);
+        input(component, "\x1b");
+    };
+    await commands.get("model-picker")!.handler("", context);
+    assert.equal(requests.length, afterRefresh);
+    console.log("PASS: historical fallback, release dates, newest-first matching, v1/v2 archives, retries, persistence, rank isolation, score sorting, and responsive rendering");
     console.log("PASS: OMP scope, rendering, filtering, custom confirm binding, thinking selection, score sort rotation, and Copilot context aliases");
 } finally {
+    globalThis.fetch = originalFetch;
     await rm(dir, { recursive: true, force: true });
 }
