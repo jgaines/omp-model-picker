@@ -524,7 +524,8 @@ interface LbCandidate {
 }
 
 /**
- * Match a picker model to a LiveBench row. Pass 1: token-set equality
+ * Match a picker model to a LiveBench row. Confirmed Copilot context aliases
+ * prefer their own row, then match as the base id. Pass 1: token-set equality
  * (covers exact and normalized ids, e.g. claude-4.8-opus-anthropic vs
  * claude-opus-4-8-...-effort). Pass 2: unique subset, the LiveBench name
  * being strictly less specific (a quant fork of a catalog model), rejecting
@@ -533,8 +534,7 @@ interface LbCandidate {
  * already been collapsed to their best row by the caller.
  */
 function lbMatchModel(
-    provider: string,
-    id: string,
+    { provider, id, requestModelId }: Pick<Model<any>, "provider" | "id" | "requestModelId">,
     candidates: LbCandidate[],
     overrides: LbOverrides | null,
 ): { tested: string; row: LbRow } | null {
@@ -553,7 +553,11 @@ function lbMatchModel(
     const gv = pick(overrides?.byId?.[id]);
     if (gv !== undefined) return gv;
 
-    const piTokens = [...new Set(lbTokens(id))];
+    const baseId = provider === "github-copilot" && requestModelId && id === `${requestModelId}-1m`
+        ? requestModelId
+        : undefined;
+    const aliasKey = baseId ? lbTokenKey(id) : undefined;
+    const piTokens = [...new Set(lbTokens(baseId ?? id))];
     if (piTokens.length === 0) return null;
     const piKey = [...piTokens].sort().join("+");
 
@@ -561,6 +565,7 @@ function lbMatchModel(
     let best: LbCandidate | null = null;
     for (const c of candidates) {
         const cKey = [...new Set(c.tokens)].sort().join("+");
+        if (cKey === aliasKey) return { tested: c.name, row: c.row };
         if (cKey === piKey && (!best || c.row.overall > best.row.overall)) best = c;
     }
     if (best) return { tested: best.name, row: best.row };
@@ -888,7 +893,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                     const mk = keyOf(e.model);
                     if (seen.has(mk)) continue;
                     seen.add(mk);
-                    const hit = lbMatchModel(e.model.provider, e.model.id, candidates, lbOverrides);
+                    const hit = lbMatchModel(e.model, candidates, lbOverrides);
                     if (hit) {
                         const cfg = lbTestedConfig(hit.tested);
                         lbScores.set(mk, {

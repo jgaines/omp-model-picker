@@ -54,3 +54,5 @@ Scores come from the [LiveBench v2](https://livebench.ai) leaderboard (the numbe
 | 60–69.9 | Yellow | Mid |
 | 50–59.9 | Red | Weak |
 | Below 50 | Dark red | Poor |
+
+GitHub Copilot's `-1m` context variants show the base model's score when the catalog confirms they use the same upstream model and LiveBench has no separate result for the variant.

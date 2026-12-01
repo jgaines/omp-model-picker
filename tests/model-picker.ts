@@ -130,7 +130,27 @@ try {
         input(component, "\x1b");
     };
     await commands.get("model-picker")!.handler("", context);
-    console.log("PASS: OMP scope, rendering, filtering, custom confirm binding, thinking selection, and score sort rotation");
+
+    const copilot = { ...sonnet, provider: "github-copilot" as const, contextWindow: 1_000_000 };
+    const contextAlias = { ...copilot, id: `${sonnet.id}-1m`, name: "Context Alias", requestModelId: sonnet.id };
+    const testedAlias = { ...copilot, id: `${haiku.id}-1m`, name: "Tested Alias", requestModelId: haiku.id };
+    const unverified = { ...copilot, id: `${opus.id}-1m`, name: "Unverified Tier" };
+    const distinct = { ...copilot, id: `${sonnet.id}-27b`, name: "Distinct Size" };
+    models.push(contextAlias, testedAlias, unverified, distinct);
+    const aliasScores = { ...scores, [testedAlias.id]: { overall: 72, cats: { Coding: 72 } } };
+    await writeFile(join(dir, "model-picker-livebench.json"), JSON.stringify({
+        version: 2, release: "2026-10-14", fetchedAt: Date.now(), order: Object.keys(aliasScores), models: aliasScores,
+    }));
+    interact = (component) => {
+        const text = stripVTControlCharacters(frame(component, 96));
+        assert.match(text, /Context Alias[^\n]*75\.0\(70\.0\)/);
+        assert.match(text, /Tested Alias[^\n]*72\.0\(72\.0\)/);
+        assert.match(text, /Unverified Tier[^\n]* {2,}– +\S/);
+        assert.match(text, /Distinct Size[^\n]* {2,}– +\S/);
+        input(component, "\x1b");
+    };
+    await commands.get("model-picker")!.handler("", context);
+    console.log("PASS: OMP scope, rendering, filtering, custom confirm binding, thinking selection, score sort rotation, and Copilot context aliases");
 } finally {
     await rm(dir, { recursive: true, force: true });
 }
