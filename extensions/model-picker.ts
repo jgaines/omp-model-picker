@@ -141,6 +141,7 @@ type RememberedThinking = Map<string, ModelThinkingLevel>;
 interface PickerPersistedState {
     favorites?: unknown;
     thinking?: unknown;
+    hide1m?: unknown;
 }
 
 /**
@@ -158,7 +159,7 @@ function capabilities(m: Model<any>): Array<[string, boolean]> {
     ];
 }
 
-async function loadPickerState(): Promise<{ favorites: Set<string>; thinking: RememberedThinking }> {
+async function loadPickerState(): Promise<{ favorites: Set<string>; thinking: RememberedThinking; hide1m: boolean }> {
     try {
         const raw = await readFile(FAVORITES_FILE, "utf8");
         const parsed: unknown = JSON.parse(raw);
@@ -167,6 +168,7 @@ async function loadPickerState(): Promise<{ favorites: Set<string>; thinking: Re
             return {
                 favorites: new Set(parsed.filter((k): k is string => typeof k === "string")),
                 thinking: new Map(),
+                hide1m: false,
             };
         }
         if (parsed && typeof parsed === "object") {
@@ -182,19 +184,19 @@ async function loadPickerState(): Promise<{ favorites: Set<string>; thinking: Re
                     }
                 }
             }
-            return { favorites, thinking };
+            return { favorites, thinking, hide1m: obj.hide1m === true };
         }
     } catch {
         // missing/corrupt file → no favorites, no remembered levels
     }
-    return { favorites: new Set(), thinking: new Map() };
+    return { favorites: new Set(), thinking: new Map(), hide1m: false };
 }
 
-async function savePickerState(favorites: Set<string>, thinking: RememberedThinking): Promise<void> {
+async function savePickerState(favorites: Set<string>, thinking: RememberedThinking, hide1m: boolean): Promise<void> {
     try {
         await writeFile(
             FAVORITES_FILE,
-            JSON.stringify({ favorites: [...favorites], thinking: Object.fromEntries(thinking) }, null, 2),
+            JSON.stringify({ favorites: [...favorites], thinking: Object.fromEntries(thinking), hide1m }, null, 2),
             "utf8",
         );
     } catch {
@@ -882,7 +884,7 @@ export default function modelPicker(pi: ExtensionAPI) {
             // last-used thinking level per model, persisted together across
             // sessions. The ★ Favorites group always renders first in the list;
             // a remembered level wins over the global fallback for that model.
-            const { favorites, thinking: remembered } = await loadPickerState();
+            const { favorites, thinking: remembered, hide1m } = await loadPickerState();
 
             // LiveBench scores: local cache only on the open path (network
             // happens at session_start or via the manual refresh key). The
@@ -970,6 +972,11 @@ export default function modelPicker(pi: ExtensionAPI) {
                 selected: 0,
                 scopeIdx: 0,
                 sort: "default" as SortMode,
+                hide1m,
+            };
+            let pickerStateSave = Promise.resolve();
+            const persistPickerState = () => {
+                pickerStateSave = pickerStateSave.then(() => savePickerState(favorites, remembered, state.hide1m));
             };
             // Index into the DISPLAY list (left pane, cost-grouped order), which is
             // what navigation and the detail pane both follow.
@@ -1008,7 +1015,14 @@ export default function modelPicker(pi: ExtensionAPI) {
             }
 
             function currentList(): PickerEntry[] {
-                return sortEntries(useScoped ? scopedEntries : allEntries);
+                const list = useScoped ? scopedEntries : allEntries;
+                return sortEntries(
+                    state.hide1m
+                        ? list.filter((e) =>
+                            !/(?:^|[-_.\[(])1m(?:$|[-_.\])])/i.test(e.model.id) &&
+                            !/\b1m\b/i.test(e.model.name || ""))
+                        : list,
+                );
             }
 
             function applyFilter(): PickerEntry[] {
@@ -1128,6 +1142,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                                     `  ${theme.fg("muted", "·")}  ${scopeStr}` +
                                     `  ${theme.fg("muted", "·")}  ${theme.fg("muted", "sort:")} ${theme.fg("accent", SORT_LABEL[state.sort])}` +
                                     `  ${theme.fg("muted", "·")}  ${theme.fg("muted", countStr)}` +
+                                    (state.hide1m ? `  ${theme.fg("muted", "·")}  ${theme.fg("warning", "1M hidden")}` : "") +
                                     (lbBadge ? `  ${theme.fg("muted", "·")}  ${lbBadge}` : ""),
                                 innerW,
                                 "",
@@ -1143,7 +1158,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                         chrome.push(B(" " + "─".repeat(Math.max(0, innerW - 2))));
 
                         if (rows.length === 0) {
-                            chrome.push(theme.fg("warning", "  no models match your filter"));
+                            chrome.push(theme.fg("warning", state.filter ? "  no models match your filter" : "  no models available"));
                             chrome.push("");
                             chrome.push(theme.fg("dim", "  ↑↓ move · esc cancel"));
                             return frame(chrome, width, innerW, theme, B);
@@ -1262,6 +1277,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                         body.push(B(" " + "─".repeat(Math.max(0, innerW - 2))));
                         const footer =
                             "↑↓ move · type filter · f favorite · ←→ thinking · s sort · r refresh" +
+                            ` · 1 ${state.hide1m ? "show" : "hide"} 1M` +
                             (canScope ? " · tab scope" : "") +
                             " · ⏎ select · esc cancel";
                         body.push(theme.fg("dim", truncateToWidth("  " + footer, innerW, "")));
@@ -1599,6 +1615,16 @@ export default function modelPicker(pi: ExtensionAPI) {
                                 return;
                             }
 
+                            // 1: hide/show explicitly named 1M context variants.
+                            // Gated on an empty filter so model IDs can still be searched.
+                            if (!state.filter && id === "1") {
+                                state.hide1m = !state.hide1m;
+                                persistPickerState();
+                                state.selected = Math.max(0, displayEntryList().findIndex((e) => isSameModel(e.model, current)));
+                                tui.requestRender();
+                                return;
+                            }
+
                             // Navigation
                             if (kb.matches(key, "tui.select.up") || id === "up") {
                                 if (entries.length > 0) state.selected = (state.selected - 1 + entries.length) % entries.length;
@@ -1658,7 +1684,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                                     } else {
                                         favorites.add(fk);
                                     }
-                                    void savePickerState(favorites, remembered);
+                                    persistPickerState();
                                     tui.requestRender();
                                 }
                                 return;
@@ -1742,6 +1768,8 @@ export default function modelPicker(pi: ExtensionAPI) {
                 },
             );
 
+            await pickerStateSave;
+
             if (picked) {
                 const ok = await pi.setModel(picked.model);
                 if (!ok) {
@@ -1758,7 +1786,8 @@ export default function modelPicker(pi: ExtensionAPI) {
                     const pk = keyOf(picked.model);
                     if (remembered.get(pk) !== picked.thinking) {
                         remembered.set(pk, picked.thinking);
-                        void savePickerState(favorites, remembered);
+                        persistPickerState();
+                        await pickerStateSave;
                     }
                 }
                 ctx.ui.notify(`Model: ${picked.model.name || picked.model.id} (${picked.model.provider})`, "info");

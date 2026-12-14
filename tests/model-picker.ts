@@ -145,14 +145,31 @@ try {
         version: 2, release: "2026-10-14", fetchedAt: Date.now(), order: Object.keys(aliasScores), models: aliasScores,
     }));
     interact = (component) => {
-        const text = stripVTControlCharacters(frame(component, 96));
+        let text = stripVTControlCharacters(frame(component, 96));
         assert.match(text, /Context Alias[^\n]*75\.0\(70\.0\)/);
         assert.match(text, /Tested Alias[^\n]*72\.0\(72\.0\)/);
         assert.match(text, /Unverified Tier[^\n]* {2,}– +\S/);
         assert.match(text, /Distinct Size[^\n]* {2,}– +\S/);
+        input(component, "1");
+        text = stripVTControlCharacters(frame(component, 96));
+        assert.match(text, /1M hidden/);
+        assert.doesNotMatch(text, /Context Alias|Tested Alias|Unverified Tier/);
+        assert.match(text, /Distinct Size/);
         input(component, "\x1b");
     };
     await commands.get("model-picker")!.handler("", context);
+    interact = (component) => {
+        const text = stripVTControlCharacters(frame(component, 96));
+        assert.match(text, /1M hidden/);
+        assert.doesNotMatch(text, /Context Alias|Tested Alias|Unverified Tier/);
+        assert.match(text, /Distinct Size/);
+        input(component, "1");
+        assert.doesNotMatch(stripVTControlCharacters(frame(component, 96)), /1M hidden/);
+        assert.match(stripVTControlCharacters(frame(component, 96)), /Context Alias/);
+        input(component, "\x1b");
+    };
+    await commands.get("model-picker")!.handler("", context);
+    assert.equal(JSON.parse(await readFile(join(dir, "model-picker-favorites.json"), "utf8")).hide1m, false);
     // Refresh through the real picker, with deterministic archived releases and no network.
     const legacy = { ...haiku, id: "legacy-model", name: "Legacy Model" };
     const recovered = { ...haiku, id: "recovered-model", name: "Recovered Model" };

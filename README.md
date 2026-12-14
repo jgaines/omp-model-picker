@@ -23,6 +23,7 @@ For development, run `npm install`, `npm run typecheck`, and `npm test`. The reg
 - **Compare models at a glance.** See context window, input and output price per million tokens, blended cost, and supported thinking levels. The detail panel adds cost and context bars plus text, vision, video, and reasoning capabilities.
 - **Check benchmark results.** View LiveBench overall, agentic, and coding scores, category breakdowns, and leaderboard rank alongside each model. Data is cached locally, refreshed in the background at most once a day, and dated in the picker. Press `r` to refresh it manually.
 - **Find and organize your options.** Models are grouped by provider, with favorites pinned to the top. Type to fuzzy-filter and press `s` to cycle through default, price, context, score overall, score coding (the number in parentheses), and name. Switch between scoped models and all authenticated chat models.
+- **Trim duplicate long-context lanes.** Press `1` with an empty filter to toggle explicitly named 1M variants while keeping models without a 1M marker visible. The choice is remembered between sessions.
 - **Pick your favourites.** Press `f` on any model to set it as a favourite so it always appears at the top of the list and is easy to access.
 - **Set thinking per model.** Preview and change a model's supported thinking level before switching. The picker remembers the last level used for each model. `max` stays selectable on models that support it and uses the same theme color as `xhigh`.
 - **Keep the overview in view.** A two-pane comparison appears in wide terminals; narrower terminals switch to a compact layout.
@@ -37,6 +38,7 @@ For development, run `npm install`, `npm run typecheck`, and `npm test`. The reg
 | `←` / `→` | Change its thinking level |
 | `f` | Add or remove a favorite |
 | `s` | Cycle sort order |
+| `1` | Toggle 1M variants (empty filter) |
 | `Tab` | Toggle scoped/all models |
 | `r` | Refresh LiveBench data |
 | `Esc` | Clear the filter or close the picker |
