@@ -61,4 +61,8 @@ GitHub Copilot's `-1m` context variants show the base model's score when the cat
 
 Models missing from the current leaderboard fall back to their most recent available historical result, including legacy v1 releases. Historical scores show `@YYYY-MM-DD` in the list and the release date in the details. They have no current leaderboard rank and are excluded from score sorting, appearing after current scored models: tasks and categories differ between releases, so these scores are not directly comparable.
 
+MAI Code models without a LiveBench result use a Microsoft-published external fallback, marked `†`. The number is the unweighted mean of the available public coding pass rates: two benchmarks for MAI Code 1/1.1 Flash, four for MAI Code 2, and three for MAI Code 2 Flash. The detail pane lists those benchmark scores and the source date. External scores have no LiveBench rank, are excluded from score sorting, and should be treated as directional rather than directly comparable to LiveBench because the benchmark sets and harnesses differ. A LiveBench result automatically takes precedence if one becomes available.
+
+Sources: [MAI Code 1 Flash](https://microsoft.ai/news/introducingmai-code-1-flash/), [MAI Code 1.1 Flash model card](https://microsoft.ai/pdf/MAI-Code-1.1-Flash-Model-Card.PDF), and [MAI Code 2 / 2 Flash](https://microsoft.ai/news/introducing-mai-code-2-and-mai-code-2-flash/).
+
 The first refresh downloads available older releases in the background. Later refreshes reuse successfully cached historical releases and retry unavailable ones. The cache keeps the newest result per tested row, not a complete score history.

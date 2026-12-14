@@ -285,12 +285,48 @@ interface LbMatch {
     tested: string; // the LiveBench row name behind the score
     release: string;
     historical: boolean;
+    external: boolean; // vendor-published fallback, not a LiveBench result
     overall: number;
     cats: Record<string, number>;
     rank: number | null; // 1-based leaderboard position
     effort: string | null; // effort level the benchmark used (xhigh, max, ...)
     thinking: string | null; // thinking mode of the tested config (auto/64k/...)
 }
+
+interface LbExternalFallback {
+    tested: string;
+    release: string;
+    overall: number;
+    cats: Record<string, number>;
+}
+
+/** Microsoft-published coding pass rates for MAI models absent from LiveBench. */
+const LB_EXTERNAL_FALLBACKS: Record<string, LbExternalFallback> = {
+    "mai-code-1-flash-picker": {
+        tested: "MAI Code 1 Flash",
+        release: "2026-06-02",
+        overall: (71.6 + 51.7) / 2,
+        cats: { "SWE-Bench Verified": 71.6, "Terminal Bench 2.1": 51.7 },
+    },
+    "mai-code-1.1-flash": {
+        tested: "MAI Code 1.1 Flash",
+        release: "2026-08-11",
+        overall: (72.6 + 62.9) / 2,
+        cats: { "SWE-Bench Verified": 72.6, "Terminal Bench 2.1": 62.9 },
+    },
+    "mai-code-2": {
+        tested: "MAI Code 2",
+        release: "2026-11-17",
+        overall: (73.2 + 84.6 + 43.1 + 52.0) / 4,
+        cats: { "DeepSWE 1.1": 73.2, "Terminal Bench 2.1": 84.6, "SWE-Atlas": 43.1, "FrontierCode 1.1": 52.0 },
+    },
+    "mai-code-2-flash": {
+        tested: "MAI Code 2 Flash",
+        release: "2026-11-17",
+        overall: (59.9 + 78.3 + 44.8) / 3,
+        cats: { "DeepSWE 1.1": 59.9, "Terminal Bench 2.1": 78.3, "SWE-Atlas": 44.8 },
+    },
+};
 
 async function lbFetch(url: string): Promise<Response> {
     const ac = new AbortController();
@@ -419,6 +455,11 @@ function lbBracketScore(m: LbMatch): number | null {
 /** Compact label for the detail card's category summary line. */
 function lbShortCat(cat: string): string {
     const c = cat.toLowerCase();
+    if (c.includes("deepswe")) return "deepswe";
+    if (c.includes("swe-atlas")) return "sweatlas";
+    if (c.includes("swe-bench")) return "swebench";
+    if (c.includes("terminal")) return "terminal";
+    if (c.includes("frontiercode")) return "frontier";
     if (c.includes("agentic")) return "agentic";
     if (c.includes("reason")) return "reason";
     if (c.includes("browser")) return "browser";
@@ -607,6 +648,17 @@ function lbMatchModel(
         }
     }
     return subset ? { tested: subset.name, row: subset.row } : null;
+}
+
+/** Vendor score only when the model has no LiveBench result or explicit override. */
+function lbExternalMatch(
+    { provider, id, requestModelId }: Pick<Model<any>, "provider" | "id" | "requestModelId">,
+    overrides: LbOverrides | null,
+): LbExternalFallback | null {
+    if (overrides?.byProvider?.[provider] && id in overrides.byProvider[provider]!) return null;
+    if (overrides?.byId && id in overrides.byId) return null;
+    const baseId = requestModelId && id === `${requestModelId}-1m` ? requestModelId : id;
+    return LB_EXTERNAL_FALLBACKS[baseId.toLowerCase()] ?? null;
 }
 
 /**
@@ -895,56 +947,76 @@ export default function modelPicker(pi: ExtensionAPI) {
             const lbScores = new Map<string, LbMatch>();
             let lbRefreshing = false;
 
-            function rebuildLbScores(): void {
-                lbScores.clear();
-                if (!lbCache) return;
-                const rank = new Map<string, number>();
-                lbCache.order.forEach((name, i) => rank.set(name, i + 1));
-                const releases = new Map<string, Record<string, LbRow>>();
-                for (const [name, row] of Object.entries(lbCache.history ?? {})) {
-                    if (row.release >= lbCache.release) continue;
-                    let rows = releases.get(row.release);
-                    if (!rows) releases.set(row.release, rows = {});
-                    rows[name] = row;
-                }
-                const sources = [[lbCache.release, lbCache.models] as const, ...[...releases.entries()].sort(([a], [b]) => b.localeCompare(a))];
-                // Match current data first, then each historical release newest first.
-                for (const [release, models] of sources) {
-                    const historical = release !== lbCache.release;
-                    const byKey = new Map<string, LbCandidate>();
-                    for (const [name, row] of Object.entries(models)) {
-                        const sig = lbTokenKey(name);
-                        if (!sig) continue;
-                        const cur = byKey.get(sig);
-                        if (!cur || row.overall > cur.row.overall) {
-                            byKey.set(sig, { name, row, tokens: lbTokens(name) });
-                        }
-                    }
-                    const candidates = [...byKey.values()];
-                    for (const e of [...scopedEntries, ...allEntries]) {
-                        const mk = keyOf(e.model);
-                        if (lbScores.has(mk)) continue;
-                        const hit = lbMatchModel(e.model, candidates, lbOverrides);
-                        if (!hit) continue;
-                        const cfg = lbTestedConfig(hit.tested);
-                        lbScores.set(mk, {
-                            tested: hit.tested,
-                            release,
-                            historical,
-                            overall: hit.row.overall,
-                            cats: hit.row.cats,
-                            rank: historical ? null : rank.get(hit.tested) ?? null,
-                            effort: cfg.effort,
-                            thinking: cfg.thinking,
-                        });
-                    }
-                }
-            }
+             function rebuildLbScores(): void {
+                 lbScores.clear();
+                 if (lbCache) {
+                     const rank = new Map<string, number>();
+                     lbCache.order.forEach((name, i) => rank.set(name, i + 1));
+                     const releases = new Map<string, Record<string, LbRow>>();
+                     for (const [name, row] of Object.entries(lbCache.history ?? {})) {
+                         if (row.release >= lbCache.release) continue;
+                         let rows = releases.get(row.release);
+                         if (!rows) releases.set(row.release, rows = {});
+                         rows[name] = row;
+                     }
+                     const sources = [[lbCache.release, lbCache.models] as const, ...[...releases.entries()].sort(([a], [b]) => b.localeCompare(a))];
+                     for (const [release, models] of sources) {
+                         const historical = release !== lbCache.release;
+                         const byKey = new Map<string, LbCandidate>();
+                         for (const [name, row] of Object.entries(models)) {
+                             const sig = lbTokenKey(name);
+                             if (!sig) continue;
+                             const cur = byKey.get(sig);
+                             if (!cur || row.overall > cur.row.overall) {
+                                 byKey.set(sig, { name, row, tokens: lbTokens(name) });
+                             }
+                         }
+                         const candidates = [...byKey.values()];
+                         for (const e of [...scopedEntries, ...allEntries]) {
+                             const mk = keyOf(e.model);
+                             if (lbScores.has(mk)) continue;
+                             const hit = lbMatchModel(e.model, candidates, lbOverrides);
+                             if (!hit) continue;
+                             const cfg = lbTestedConfig(hit.tested);
+                             lbScores.set(mk, {
+                                 tested: hit.tested,
+                                 release,
+                                 historical,
+                                 external: false,
+                                 overall: hit.row.overall,
+                                 cats: hit.row.cats,
+                                 rank: historical ? null : rank.get(hit.tested) ?? null,
+                                 effort: cfg.effort,
+                                 thinking: cfg.thinking,
+                             });
+                         }
+                     }
+                 }
+                 // Vendor results fill only models with no LiveBench match.
+                 for (const e of [...scopedEntries, ...allEntries]) {
+                     const mk = keyOf(e.model);
+                     if (lbScores.has(mk)) continue;
+                     const hit = lbExternalMatch(e.model, lbOverrides);
+                     if (!hit) continue;
+                     lbScores.set(mk, {
+                         tested: hit.tested,
+                         release: hit.release,
+                         historical: false,
+                         external: true,
+                         overall: hit.overall,
+                         cats: hit.cats,
+                         rank: null,
+                         effort: null,
+                         thinking: null,
+                     });
+                 }
+             }
 
             /** Plain text of the score cell, for column-width math. */
             function lbCellText(e: PickerEntry): string {
                 const m = lbScores.get(keyOf(e.model));
                 if (!m) return "–";
+                if (m.external) return `${m.overall.toFixed(1)}†`;
                 const bd = lbBracketScore(m);
                 return `${m.overall.toFixed(1)}(${bd === null ? "–" : bd.toFixed(1)})${m.historical ? ` @${m.release}` : ""}`;
             }
@@ -991,12 +1063,13 @@ export default function modelPicker(pi: ExtensionAPI) {
                 const arr = [...list];
                 arr.sort((a, b) => {
                     if (state.sort === "score" || state.sort === "score-coding") {
-                        // Only current-release scores are comparable; historical and unmatched models sort last.
+                        // Only current-release LiveBench scores are comparable;
+                        // historical/external scores and unmatched models sort last.
                         const aScore = lbScores.get(keyOf(a.model));
                         const bScore = lbScores.get(keyOf(b.model));
                         const coding = state.sort === "score-coding";
-                        const av = aScore && !aScore.historical ? (coding ? lbBracketScore(aScore) : aScore.overall) ?? -1 : -1;
-                        const bv = bScore && !bScore.historical ? (coding ? lbBracketScore(bScore) : bScore.overall) ?? -1 : -1;
+                        const av = aScore && !aScore.historical && !aScore.external ? (coding ? lbBracketScore(aScore) : aScore.overall) ?? -1 : -1;
+                        const bv = bScore && !bScore.historical && !bScore.external ? (coding ? lbBracketScore(bScore) : bScore.overall) ?? -1 : -1;
                         if (av !== bv) return bv - av;
                     }
                     if (state.sort === "cost") return costOf(a) - costOf(b);
@@ -1346,6 +1419,12 @@ export default function modelPicker(pi: ExtensionAPI) {
                             const sc = lbScores.get(key);
                             if (!sc) {
                                 scoreCell = padLeft(theme.fg("dim", "–"), scoreW);
+                            } else if (sc.external) {
+                                scoreCell = padLeft(
+                                    lbFg(theme, lbHeat(sc.overall), theme.bold(sc.overall.toFixed(1))) +
+                                        theme.fg("dim", "†"),
+                                    scoreW,
+                                );
                             } else {
                                 const bd = lbBracketScore(sc);
                                 scoreCell = padLeft(
@@ -1438,25 +1517,33 @@ export default function modelPicker(pi: ExtensionAPI) {
                         const sc = lbScores.get(key);
                         const roomy = ttyRows === 0 || ttyRows >= LB_DETAIL_MIN_ROWS;
                         if (roomy) {
-                            if (sc && lbCache) {
+                            if (sc) {
                                 // Effort rides on the head line rather than its
                                 // own optional row, so the block below always
                                 // renders the same number of lines.
-                                const head =
-                                    `livebench · ${sc.release}${sc.historical ? " · old" : ""}` + (sc.effort ? ` · ${sc.effort} effort` : "");
-                                const rankStr = sc.rank !== null ? `#${sc.rank} / ${lbCache.order.length}` : "";
+                                const head = sc.external
+                                    ? `microsoft evals · ${sc.release} · external`
+                                    : `livebench · ${sc.release}${sc.historical ? " · old" : ""}` + (sc.effort ? ` · ${sc.effort} effort` : "");
+                                const rankStr = sc.rank !== null && lbCache ? `#${sc.rank} / ${lbCache.order.length}` : "";
                                 out.push(
                                     `   ${theme.fg("dim", head)}` +
                                         (rankStr
                                             ? padLeft(theme.fg("accent", rankStr), Math.max(0, W - 3 - visibleWidth(head)))
                                             : ""),
                                 );
-                                const keyBars: Array<[string, number | null]> = [
-                                    ["overall", sc.overall],
-                                    ["agentic", lbAgenticScore(sc)],
-                                    ["coding", lbCodingScore(sc)],
-                                    ["reasoning", lbCatScore(sc.cats, /reason/i)],
-                                ];
+                                const externalCats = Object.entries(sc.cats);
+                                const keyBars: Array<[string, number | null]> = sc.external
+                                    ? [
+                                        ["overall", sc.overall],
+                                        ...externalCats.slice(0, 3).map(([cat, value]) => [lbShortCat(cat), value] as [string, number]),
+                                        ...Array.from({ length: Math.max(0, 3 - externalCats.length) }, () => ["–", null] as [string, null]),
+                                    ]
+                                    : [
+                                        ["overall", sc.overall],
+                                        ["agentic", lbAgenticScore(sc)],
+                                        ["coding", lbCodingScore(sc)],
+                                        ["reasoning", lbCatScore(sc.cats, /reason/i)],
+                                    ];
                                 // Every bar row renders, even when the category
                                 // is missing — a dim dash keeps the block the
                                 // same height for every model.
@@ -1481,8 +1568,9 @@ export default function modelPicker(pi: ExtensionAPI) {
                                 // category scores (Data Analysis, Research,
                                 // Design in v2 releases). Bars, browser and
                                 // coding variants are already covered above.
-                                const rest = Object.entries(sc.cats)
-                                    .filter(([cat]) => !/coding|agentic|reason|browser/i.test(cat))
+                                const rest = (sc.external
+                                    ? externalCats.slice(3)
+                                    : externalCats.filter(([cat]) => !/coding|agentic|reason|browser/i.test(cat)))
                                     .map(([cat, v]) => `${lbShortCat(cat)} ${Math.round(v)}`);
                                 out.push(
                                     `   ${theme.fg("dim", truncateToWidth(rest.length > 0 ? rest.join(" · ") : "–", Math.max(8, W - 3), ""))}`,
@@ -1501,12 +1589,14 @@ export default function modelPicker(pi: ExtensionAPI) {
                                 out.push(`   ${theme.fg("dim", "–")}`);
                                 out.push("");
                             }
-                        } else if (sc && lbCache) {
+                        } else if (sc) {
                             const bd = lbBracketScore(sc);
                             const bits = [
-                                `Benchmarks ${sc.overall.toFixed(1)}(${bd === null ? "–" : bd.toFixed(1)})`,
+                                sc.external
+                                    ? `Benchmarks ${sc.overall.toFixed(1)}† · external`
+                                    : `Benchmarks ${sc.overall.toFixed(1)}(${bd === null ? "–" : bd.toFixed(1)})`,
                                 sc.historical ? `@${sc.release} old` : null,
-                                sc.rank === null ? null : `#${sc.rank}/${lbCache.order.length}`,
+                                sc.rank === null ? null : `#${sc.rank}/${lbCache?.order.length ?? 0}`,
                             ].filter((s) => s !== null);
                             out.push(`   ${theme.fg("dim", truncateToWidth(bits.join(" · "), Math.max(8, W - 3), ""))}`);
                             out.push("");
@@ -1558,7 +1648,8 @@ export default function modelPicker(pi: ExtensionAPI) {
                             const bd = lbBracketScore(sc);
                             const bdStr = bd === null ? "–" : bd.toFixed(1);
                             const rankStr = sc.rank === null ? "" : ` · #${sc.rank}/${lbCache?.order.length ?? 0}`;
-                            lbStr = theme.fg("dim", ` · Benchmarks ${sc.overall.toFixed(1)}(${bdStr})${sc.historical ? ` @${sc.release} old` : ""}${rankStr}`);
+                            const score = sc.external ? `${sc.overall.toFixed(1)}† · external` : `${sc.overall.toFixed(1)}(${bdStr})`;
+                            lbStr = theme.fg("dim", ` · Benchmarks ${score}${sc.historical ? ` @${sc.release} old` : ""}${rankStr}`);
                         }
                         return truncateToWidth(
                             `${theme.fg("accent", theme.bold(displayName(m)))}` +

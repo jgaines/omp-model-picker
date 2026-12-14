@@ -32,6 +32,8 @@ try {
     const sonnet = getBundledModel("anthropic", "claude-sonnet-4-6");
     const haiku = getBundledModel("anthropic", "claude-haiku-4-5");
     const opus = getBundledModel("anthropic", "claude-opus-4-6");
+    const mai11 = getBundledModel("github-copilot", "mai-code-1.1-flash");
+    const mai2 = getBundledModel("github-copilot", "mai-code-2");
     const models = [sonnet, haiku, opus, { ...haiku, id: "unknown-window", name: "Unknown Window", contextWindow: null }];
     const commands = new Map<string, { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }>();
     let selected = sonnet;
@@ -170,7 +172,32 @@ try {
     };
     await commands.get("model-picker")!.handler("", context);
     assert.equal(JSON.parse(await readFile(join(dir, "model-picker-favorites.json"), "utf8")).hide1m, false);
-    // Refresh through the real picker, with deterministic archived releases and no network.
+     models.push(mai11, mai2);
+     await rm(join(dir, "model-picker-livebench.json"), { force: true });
+     ttyRows = 22;
+     interact = (component) => {
+         for (const char of mai2.id) input(component, char);
+         const text = stripVTControlCharacters(frame(component, 140));
+         assert.match(text, /MAI Code 2[^\n]*63\.2†/);
+         assert.match(text, /Benchmarks 63\.2† · external/);
+         assert.doesNotMatch(text, /\(–\)/);
+         input(component, "\x1b");
+     };
+     await commands.get("model-picker")!.handler("", context);
+     // A real LiveBench row always replaces the vendor fallback.
+     await writeFile(join(dir, "model-picker-livebench.json"), JSON.stringify({
+         version: 2, release: "2026-10-14", fetchedAt: Date.now(), order: [mai2.id],
+         models: { [mai2.id]: { overall: 99, cats: { Coding: 70, "Long Agentic": 90 } } },
+     }));
+     interact = (component) => {
+         for (const char of mai2.id) input(component, char);
+         const text = stripVTControlCharacters(frame(component, 140));
+         assert.match(text, /MAI Code 2[^\n]*99\.0\(80\.0\)/);
+         assert.doesNotMatch(text, /MAI Code 2[^\n]*99\.0†/);
+         input(component, "\x1b");
+     };
+     await commands.get("model-picker")!.handler("", context);
+     // Refresh through the real picker, with deterministic archived releases and no network.
     const legacy = { ...haiku, id: "legacy-model", name: "Legacy Model" };
     const recovered = { ...haiku, id: "recovered-model", name: "Recovered Model" };
     models.splice(0, models.length, sonnet, haiku, opus, legacy, recovered);
