@@ -122,7 +122,7 @@ try {
         [sonnet.id]: { overall: 75, cats: { Coding: 60, "Long Agentic": 80 } },
     };
     await writeFile(join(dir, "model-picker-livebench.json"), JSON.stringify({
-        version: 2, release: "2026-10-14", fetchedAt: Date.now(), order: Object.keys(scores), models: scores,
+        version: 3, release: "2026-10-14", fetchedAt: Date.now(), order: Object.keys(scores), models: scores, weights: {},
     }));
     interact = (component) => {
         for (const label of ["default", "price", "context", "score overall", "score coding", "name", "default"]) {
@@ -144,7 +144,7 @@ try {
     models.push(contextAlias, testedAlias, unverified, distinct);
     const aliasScores = { ...scores, [testedAlias.id]: { overall: 72, cats: { Coding: 72 } } };
     await writeFile(join(dir, "model-picker-livebench.json"), JSON.stringify({
-        version: 2, release: "2026-10-14", fetchedAt: Date.now(), order: Object.keys(aliasScores), models: aliasScores,
+        version: 3, release: "2026-10-14", fetchedAt: Date.now(), order: Object.keys(aliasScores), models: aliasScores, weights: {},
     }));
     interact = (component) => {
         let text = stripVTControlCharacters(frame(component, 96));
@@ -186,7 +186,7 @@ try {
      await commands.get("model-picker")!.handler("", context);
      // A real LiveBench row always replaces the vendor fallback.
      await writeFile(join(dir, "model-picker-livebench.json"), JSON.stringify({
-         version: 2, release: "2026-10-14", fetchedAt: Date.now(), order: [mai2.id],
+         version: 3, release: "2026-10-14", fetchedAt: Date.now(), order: [mai2.id], weights: {},
          models: { [mai2.id]: { overall: 99, cats: { Coding: 70, "Long Agentic": 90 } } },
      }));
      interact = (component) => {
@@ -203,7 +203,7 @@ try {
     models.splice(0, models.length, sonnet, haiku, opus, legacy, recovered);
     const cacheFile = join(dir, "model-picker-livebench.json");
     await writeFile(cacheFile, JSON.stringify({
-        version: 2, release: "2026-06-01", fetchedAt: Date.now(), order: [sonnet.id],
+        version: 3, release: "2026-06-01", fetchedAt: Date.now(), order: [sonnet.id], weights: {},
         models: { [sonnet.id]: { overall: 60, cats: { Coding: 60 } } },
     }));
     const requests: string[] = [];
@@ -211,7 +211,10 @@ try {
     let offline = false;
     const releases = {
         "20261101": { rows: `${sonnet.id},100,100`, categories: [] }, // Invalid latest release: use October.
-        "20261014": { rows: `${sonnet.id},60,80`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
+        "20261014": {
+            rows: `${sonnet.id},60,80`,
+            categories: { Coding: ["code"], "Long Agentic": ["agent"], _overall_weights: { Coding: 1.5, "Long Agentic": 2 } },
+        },
         "20260901": { rows: `${sonnet.id},99,99\n${haiku.id},20,40\n${opus.id}-low-effort,40,50`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
         "20260801": { rows: `${haiku.id},98,98\n${opus.id}-high-effort,95,95`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
         "20260701": { rows: `${recovered.id},50,60`, categories: { Coding: ["code"], "Long Agentic": ["agent"] } },
@@ -241,7 +244,7 @@ try {
     interact = async (component) => {
         assert.match(await refresh(component), /release 2026-10-14/);
         const text = stripVTControlCharacters(frame(component, 110));
-        assert.match(text, /Sonnet[^\n]*70\.0\(70\.0\)/); // Current score beats historical 99.
+        assert.match(text, /Sonnet[^\n]*71\.4\(70\.0\)/); // Current weighted score beats historical 99.
         assert.match(text, /Haiku[^\n]*30\.0\(30\.0\) @2026-09-01/); // Newest beats older 98.
         assert.match(text, /Opus[^\n]*45\.0\(45\.0\) @2026-09-01/); // Newest effort variant beats older 95.
         assert.match(text, /Legacy Model[^\n]*80\.0\(80\.0\) @2025-01-01/);
@@ -253,9 +256,9 @@ try {
         assert.match(stripVTControlCharacters(frame(component, 140)), /Benchmarks 30\.0\(30\.0\) · @2026-09-01 old/);
         assert.doesNotMatch(stripVTControlCharacters(frame(component, 140)), /#\d+\//);
         for (let i = 0; i < 3; i++) input(component, "s");
-        assert.match(stripVTControlCharacters(frame(component, 110)), /Sonnet[^\n]*70\.0[\s\S]*Haiku[^\n]*30\.0/);
+        assert.match(stripVTControlCharacters(frame(component, 110)), /Sonnet[^\n]*71\.4[\s\S]*Haiku[^\n]*30\.0/);
         input(component, "s");
-        assert.match(stripVTControlCharacters(frame(component, 110)), /Sonnet[^\n]*70\.0[\s\S]*Haiku[^\n]*30\.0/);
+        assert.match(stripVTControlCharacters(frame(component, 110)), /Sonnet[^\n]*71\.4[\s\S]*Haiku[^\n]*30\.0/);
         // Failed archives retry; successfully cached archives are not downloaded again.
         recoverArchive = true;
         const before = requests.length;

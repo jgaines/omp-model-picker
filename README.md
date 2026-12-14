@@ -47,7 +47,9 @@ The shortcut requires a terminal that reports shifted control chords distinctly.
 
 ## Benchmark scores
 
-Scores come from the [LiveBench v2](https://livebench.ai) leaderboard (the number in brackets is the average of the coding and agentic scores). Each score is colour-coded by band:
+Scores come from the [LiveBench v2](https://livebench.ai) leaderboard. Overall scores use the per-release category weights published in `categories.json` (falling back to a plain mean for older releases); the number in brackets is the average of the coding and agentic scores. Each score is colour-coded by band:
+
+If a release stops matching the aggregation advertised by LiveBench, the detail panel shows a warning instead of silently presenting an unchecked overall.
 
 | Range | Colour | Meaning |
 |---|---|---|

@@ -215,8 +215,10 @@ async function savePickerState(favorites: Set<string>, thinking: RememberedThink
 // so discovery means: fetch index.html, extract the bundle name, regex out
 // the date arrays (v2 uses compact YYYYMMDD strings, v1 uses YYYY-MM-DD).
 // Scores aggregate exactly like the site computes them: category = plain
-// mean of its task scores, overall = mean of the category means. The picker
-// itself only ever reads the local cache; network happens at session_start
+// mean of its task scores, overall = weighted mean of the category means.
+// Release weights come from categories.json's `_overall_weights`; releases
+// without that key retain the plain-mean behavior. The picker itself only
+// ever reads the local cache; network happens at session_start
 // (TTL-gated) or on the manual refresh key.
 
 const LB_SITE = "https://livebench.ai";
@@ -259,19 +261,27 @@ interface LbRow {
 interface LbData {
     models: Record<string, LbRow>;
     tasks: number;
+    weights: Record<string, number>;
 }
 
 /** Disk cache shape (model-picker-livebench.json). */
 interface LbCache {
-    version: 2;
+    version: 3;
     release: string;
     releaseDates: string[];
     fetchedAt: number;
     tasks: number;
     order: string[];
     models: Record<string, LbRow>;
+    weights: Record<string, number>;
+    warning?: string | null;
     history?: Record<string, LbRow & { release: string }>;
     historicalReleases?: string[];
+}
+
+interface LbCategories {
+    categories: Record<string, string[]>;
+    weights: Record<string, number>;
 }
 
 /** User-editable mapping fixes (model-picker-livebench-overrides.json). */
@@ -384,18 +394,39 @@ function lbMean(values: number[]): number | null {
     return values.reduce((a, b) => a + b, 0) / values.length;
 }
 
-/**
- * Aggregate per-task rows the way the site does: a category score is the
- * plain mean of its task scores, and overall is the mean of the category
- * means (every category equally weighted). Verified against the site's own
- * aggregation code in its bundle.
- */
+/** Parse task lists and overall weights from one release's categories file. */
+function lbParseCategories(json: unknown): LbCategories | null {
+    if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+    const categories: Record<string, string[]> = {};
+    const weights: Record<string, number> = {};
+    for (const [key, value] of Object.entries(json as Record<string, unknown>)) {
+        if (key === "_overall_weights") {
+            if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+            for (const [cat, raw] of Object.entries(value as Record<string, unknown>)) {
+                const weight = Number(raw);
+                if (Number.isFinite(weight) && weight > 0) weights[cat] = weight;
+            }
+            continue;
+        }
+        if (Array.isArray(value) && value.every((task) => typeof task === "string")) {
+            categories[key] = value as string[];
+        }
+    }
+    if (Object.keys(categories).length === 0) return null;
+    for (const cat of Object.keys(weights)) {
+        if (!(cat in categories)) delete weights[cat];
+    }
+    return { categories, weights };
+}
+
+/** Aggregate category means using the weights advertised for this release. */
 function lbAggregate(
     tableCsv: string,
     categories: Record<string, string[]>,
+    weights: Record<string, number> = {},
 ): LbData {
     const rows = lbParseCsv(tableCsv);
-    if (rows.length < 2) return { models: {}, tasks: 0 };
+    if (rows.length < 2) return { models: {}, tasks: 0, weights };
     const header = rows[0]!;
     const col = new Map<string, number>();
     for (let i = 1; i < header.length; i++) col.set(header[i]!, i);
@@ -415,11 +446,18 @@ function lbAggregate(
             const m = lbMean(vals);
             if (m !== null) cats[cat] = m;
         }
-        const overall = lbMean(Object.values(cats));
+        let weighted = 0;
+        let totalWeight = 0;
+        for (const [cat, score] of Object.entries(cats)) {
+            const weight = weights[cat] ?? 1;
+            weighted += score * weight;
+            totalWeight += weight;
+        }
+        const overall = totalWeight > 0 ? weighted / totalWeight : null;
         if (overall !== null) models[name] = { overall, cats };
     }
     const tasks = Object.values(categories).reduce((n, t) => n + t.length, 0);
-    return { models, tasks };
+    return { models, tasks, weights };
 }
 
 /** First category matching `pattern` (and not `exclude`), by score. */
@@ -707,13 +745,9 @@ async function lbLoadRelease(id: string): Promise<LbData | null> {
         const table = await res.text();
         const cres = await lbFetch(urls.cats);
         if (!cres.ok) return null;
-        const json: unknown = await cres.json();
-        if (!json || typeof json !== "object" || Array.isArray(json)) return null;
-        const entries = Object.entries(json).filter(
-            ([, v]) => Array.isArray(v) && v.every((t) => typeof t === "string"),
-        );
-        if (entries.length === 0) return null;
-        const data = lbAggregate(table, Object.fromEntries(entries));
+        const categories = lbParseCategories(await cres.json());
+        if (!categories) return null;
+        const data = lbAggregate(table, categories.categories, categories.weights);
         return Object.keys(data.models).length > 0 ? data : null;
     } catch {
         return null;
@@ -721,20 +755,39 @@ async function lbLoadRelease(id: string): Promise<LbData | null> {
 }
 
 /** Discover the release list: index.html -> main.<hash>.js -> date array. */
-async function lbDiscoverReleases(fallback: string[]): Promise<string[]> {
+async function lbDiscoverReleases(fallback: string[]): Promise<{ dates: string[]; bundle: string | null }> {
     try {
         const res = await lbFetch(`${LB_SITE}/`);
-        if (!res.ok) return fallback;
+        if (!res.ok) return { dates: fallback, bundle: null };
         const html = await res.text();
         const m = html.match(/static\/js\/(main\.[0-9a-f]+\.js)/);
-        if (!m) return fallback;
+        if (!m) return { dates: fallback, bundle: null };
         const bres = await lbFetch(`${LB_SITE}/static/js/${m[1]!}`);
-        if (!bres.ok) return fallback;
-        const dates = lbExtractReleaseDates(await bres.text());
-        return dates.length > 0 ? dates : fallback;
+        if (!bres.ok) return { dates: fallback, bundle: null };
+        const bundle = await bres.text();
+        const dates = lbExtractReleaseDates(bundle);
+        return { dates: dates.length > 0 ? dates : fallback, bundle };
     } catch {
-        return fallback;
+        return { dates: fallback, bundle: null };
     }
+}
+
+const LB_WEIGHTS_KEY = "_overall_weights";
+const LB_WEIGHTED_TOOLTIP = "weighted mean of the suites with a score";
+
+function lbContractWarning(
+    bundle: string | null,
+    releaseId: string,
+    weights: Record<string, number>,
+): string | null {
+    if (!/^\d{8}$/.test(releaseId) || bundle === null) return null;
+    const advertisesWeights = bundle.includes(LB_WEIGHTS_KEY);
+    const hasWeights = Object.keys(weights).length > 0;
+    if (advertisesWeights && !hasWeights) return "weights missing, overall may be plain";
+    if (!advertisesWeights && !bundle.includes(LB_WEIGHTED_TOOLTIP) && !hasWeights) {
+        return "aggregation changed, check vs site";
+    }
+    return null;
 }
 
 interface LbRefreshResult {
@@ -750,7 +803,7 @@ async function lbLoadCache(cacheFile: string): Promise<LbCache | null> {
     try {
         const raw = await readFile(cacheFile, "utf8");
         const parsed = JSON.parse(raw) as LbCache;
-        if (parsed && parsed.version === 2 && parsed.models && parsed.order && parsed.release) {
+        if (parsed && parsed.version === 3 && parsed.models && parsed.order && parsed.release) {
             return parsed;
         }
     } catch {
@@ -795,14 +848,16 @@ async function lbRefreshInner({ cacheFile, force }: { cacheFile: string; force?:
 
     // Newest release that actually serves a table; walk back a little in case
     // the bundle lists a release whose data files are not up yet.
-    const dates = await lbDiscoverReleases(existing?.releaseDates ?? []);
+    const { dates, bundle } = await lbDiscoverReleases(existing?.releaseDates ?? []);
     if (dates.length === 0) return { ok: false, error: "no releases discovered" };
     let data: LbData | null = null;
     let release = "";
+    let releaseId = "";
     for (const id of dates.slice(-3).reverse()) {
         data = await lbLoadRelease(id);
         if (data) {
             release = lbReleaseNorm(id);
+            releaseId = id;
             break;
         }
     }
@@ -826,14 +881,17 @@ async function lbRefreshInner({ cacheFile, force }: { cacheFile: string; force?:
         if (older) remember(older.models, date);
     }
     const order = Object.keys(models).sort((a, b) => models[b]!.overall - models[a]!.overall);
+    const warning = lbContractWarning(bundle, releaseId, data.weights);
     const cache: LbCache = {
-        version: 2,
+        version: 3,
         release,
         releaseDates: dates,
         fetchedAt: Date.now(),
         tasks,
         order,
         models,
+        weights: data.weights,
+        warning,
         history,
         historicalReleases: [...historicalReleases],
     };
@@ -1572,8 +1630,11 @@ export default function modelPicker(pi: ExtensionAPI) {
                                     ? externalCats.slice(3)
                                     : externalCats.filter(([cat]) => !/coding|agentic|reason|browser/i.test(cat)))
                                     .map(([cat, v]) => `${lbShortCat(cat)} ${Math.round(v)}`);
+                                const summary = lbCache?.warning
+                                    ? `⚠ ${lbCache.warning}`
+                                    : rest.length > 0 ? rest.join(" · ") : "–";
                                 out.push(
-                                    `   ${theme.fg("dim", truncateToWidth(rest.length > 0 ? rest.join(" · ") : "–", Math.max(8, W - 3), ""))}`,
+                                    `   ${theme.fg(lbCache?.warning ? "warning" : "dim", truncateToWidth(summary, Math.max(8, W - 3), ""))}`,
                                 );
                                 out.push("");
                             } else {
@@ -1794,6 +1855,7 @@ export default function modelPicker(pi: ExtensionAPI) {
                                         rebuildLbScores();
                                         state.selected = Math.min(state.selected, Math.max(0, displayEntryList().length - 1));
                                         ctx.ui.notify(`Benchmarks: release ${result.release} · ${result.models} models · ${result.tasks} tasks`, "info");
+                                        if (lbCache?.warning) ctx.ui.notify(`Benchmarks: ${lbCache.warning}`, "warning");
                                     } else if (!result.ok) {
                                         ctx.ui.notify(`Benchmarks refresh failed: ${result.error ?? "unknown error"}`, "error");
                                     }
